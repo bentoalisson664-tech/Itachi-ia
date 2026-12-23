@@ -1,18 +1,25 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#070b13"><title>ITACHI AI</title><style>
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 50% 0,#15304a,#070b13 48%);color:#eaf4ff;font:15px system-ui;min-height:100vh}.wrap{max-width:760px;margin:auto;padding:18px}.top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1d344a;padding:10px 0 18px}.brand{font-weight:900;letter-spacing:3px;color:#60e8ff;font-size:22px}.btn,button{background:#10263a;color:#8feaff;border:1px solid #28516b;border-radius:10px;padding:11px 14px;font-weight:700}.hero{text-align:center;padding:30px 0 20px}.orb{margin:auto;width:95px;height:95px;border-radius:50%;border:1px solid #4bdcff;display:grid;place-items:center;box-shadow:0 0 35px #24cfff55,inset 0 0 25px #24cfff33;font-size:38px;color:#65edff}.hero h1{letter-spacing:2px}.muted{color:#8ca2b8;font-size:12px}.panel{background:#0b1421;border:1px solid #20384e;border-radius:16px;overflow:hidden}.messages{height:45vh;min-height:260px;overflow:auto;padding:15px;display:flex;flex-direction:column;gap:12px}.msg{white-space:pre-wrap;line-height:1.5;padding:12px;border-radius:12px;max-width:90%;background:#13263a}.user{align-self:flex-end;background:#17345a}.composer{display:flex;gap:8px;padding:12px;border-top:1px solid #20384e}.composer input{flex:1;min-width:0;background:#07101b;border:1px solid #29445b;border-radius:10px;color:white;padding:12px}.tools{display:flex;gap:8px;flex-wrap:wrap;padding:0 12px 12px}.modal{display:none;position:fixed;inset:0;background:#000c;place-items:center;padding:16px}.modal.open{display:grid}.dialog{width:min(100%,440px);background:#0d1928;border:1px solid #31536c;border-radius:16px;padding:20px}.dialog input,.dialog select{width:100%;padding:12px;margin:8px 0 14px;background:#06101a;color:white;border:1px solid #34516a;border-radius:9px}.full{width:100%;margin:5px 0}@media(min-width:600px){.messages{height:420px}}
-</style></head><body><div class="wrap"><header class="top"><div><div class="brand">◈ ITACHI AI</div><div class="muted">ASSISTENTE PESSOAL</div></div><button id="settings">⚙ CONFIGURAÇÕES</button></header><section class="hero"><div class="orb">◉</div><h1>OLÁ, SOU ITACHI</h1><div class="muted" id="status">SISTEMA PRONTO · CONFIGURE O GEMINI</div></section><main class="panel"><div class="messages" id="messages"><div class="msg">Olá! Configure sua chave Gemini nas configurações para começar a conversar.</div></div><form class="composer" id="form"><button type="button" id="mic">🎙</button><input id="prompt" placeholder="Digite sua mensagem..." autocomplete="off"><button>➤</button></form><div class="tools"><button id="speak">🔊 LER RESPOSTA</button><button id="clear">LIMPAR CONVERSA</button></div></main><p class="muted">A conexão requer internet e uma chave válida do Google AI Studio. Não compartilhe sua chave.</p></div>
-<div class="modal" id="modal"><div class="dialog"><h2>Configurações</h2><label>Chave Gemini API</label><input id="key" type="password" placeholder="Cole sua chave AIza..."><label>Modelo</label><select id="model"><option>gemini-2.5-flash</option><option>gemini-2.5-pro</option></select><button class="full" id="save">SALVAR</button><button class="full" id="test">TESTAR CONEXÃO</button><button class="full" id="close">FECHAR</button><p class="muted" id="feedback">A chave é guardada apenas neste navegador.</p></div></div>
-<script>
-const $=s=>document.querySelector(s), msgs=$('#messages');let history=[],last='';
-function add(role,text){let d=document.createElement('div');d.className='msg '+(role==='user'?'user':'');d.textContent=text;msgs.append(d);msgs.scrollTop=msgs.scrollHeight;if(role==='assistant')last=text}
-function key(){return localStorage.getItem('itachi_key')||''}function model(){return localStorage.getItem('itachi_model')||'gemini-2.5-flash'}
-$('#settings').onclick=()=>{$('#key').value=key();$('#model').value=model();$('#modal').classList.add('open')};$('#close').onclick=()=>$('#modal').classList.remove('open');
-$('#save').onclick=()=>{localStorage.setItem('itachi_key',$('#key').value.trim());localStorage.setItem('itachi_model',$('#model').value);$('#feedback').textContent='Configurações salvas neste navegador.';$('#status').textContent='SISTEMA CONFIGURADO'};
-async function request(text){const k=key();if(!k){$('#modal').classList.add('open');$('#feedback').textContent='Cole sua chave do Google AI Studio.';return}const contents=[...history,{role:'user',parts:[{text}]}];const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model()+':generateContent?key='+encodeURIComponent(k),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:'Você é ITACHI, assistente pessoal inteligente. Responda em português do Brasil, com clareza e honestidade. Não afirme executar ações sem ferramenta.'}]},contents,generationConfig:{temperature:.7,maxOutputTokens:1800}})});const data=await r.json();if(!r.ok)throw Error(data.error?.message||'HTTP '+r.status);return data.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'Sem resposta.'}
-$('#form').onsubmit=async e=>{e.preventDefault();let t=$('#prompt').value.trim();if(!t)return;$('#prompt').value='';add('user',t);$('#status').textContent='PROCESSANDO...';try{let a=await request(t);add('assistant',a);history.push({role:'user',parts:[{text:t}]},{role:'model',parts:[{text:a}]});history=history.slice(-24);$('#status').textContent='CONECTADO AO GEMINI'}catch(err){add('assistant','Falha: '+err.message);$('#status').textContent='ERRO DE CONEXÃO'}};
-$('#test').onclick=async()=>{try{const old=key();localStorage.setItem('itachi_key',$('#key').value.trim());localStorage.setItem('itachi_model',$('#model').value);await request('Responda apenas: conexão funcionando.');$('#feedback').textContent='Conexão com Gemini confirmada!';}catch(e){$('#feedback').textContent='Falha: '+e.message}};
-$('#clear').onclick=()=>{history=[];msgs.innerHTML='';add('assistant','Conversa limpa. Estou pronto.')};
-$('#speak').onclick=()=>{if(last&&'speechSynthesis'in window){speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(last);u.lang='pt-BR';speechSynthesis.speak(u)}};
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(SR){let rec=new SR();rec.lang='pt-BR';rec.onresult=e=>$('#prompt').value=e.results[0][0].transcript;$('#mic').onclick=()=>rec.start()}else $('#mic').onclick=()=>add('assistant','Reconhecimento de voz não está disponível neste navegador. Use o microfone do teclado.');
-</script></body></html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f11">
+<title>ITACHI</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+<main>
+  <p id="state" role="status"></p>
+  <h1 id="lead"></h1>
+  <p id="why"></p>
+  <p id="act"></p>
+  <ol id="next"></ol>
+  <section id="issues" aria-label="Needs attention"></section>
+  <section id="waiting" aria-label="Waiting for the PC"></section>
+</main>
+<form id="say">
+  <label for="text">Add a task or a note</label>
+  <div><input id="text" autocomplete="off" enterkeyhint="send" maxlength="300"><button>Add</button></div>
+  <fieldset><legend>Kind</legend><label><input type="radio" name="kind" value="task" checked>Task</label><label><input type="radio" name="kind" value="note">Remember</label></fieldset>
+</form>
+<script type="module" src="app.js"></script>
+</html>
