@@ -1,95 +1,89 @@
-using System.Text;
 using System.Text.RegularExpressions;
+using Itachi.Core;
+using Itachi.Core.Guardian;
+using Itachi.Core.Mind;
+using Itachi.Hands;
 
-namespace Itachi.Core.Mind;
+namespace Itachi.Service;
 
-/// <summary>The owner's own switch for the Mangekyo state. Speech recognition rarely spells it right, so near misses count.</summary>
-public static partial class Sharingan
+/// <summary>Seeing the window the owner is working in, and scrolling, choosing and pressing in it on a plain sentence.</summary>
+public sealed partial class Assistant
 {
-    // Heard from the owner on 18 December 2026: "Shining on mode on.", "इताची का शारिंगन, मांगेक्यो शारिंगन मोड ऑन।"
-    [GeneratedRegex(@"(?<!\w)sh?[aeh]+r+[iey]+n+ ?g+[aeou]+n+\w*|(?<!\w)sharing(?: ?gun| ?gan| on)(?= mode)|(?<!\w)sh[ai]+ning? on(?= mode)|(?<!\w)(?:शा?|श्या|सा)रि?ी?[ंनँ]+्?ग[ाे]?न?\w*|(?<!\w)शे?यरिंग ?ग[नण]|(?<!\w)deep focus(?= (?:mode|on|off))|(?<=(?:turn|switch) o(?:n|ff) (?:your |the )?)deep focus", RegexOptions.IgnoreCase)] private static partial Regex Eye();
-    [GeneratedRegex(@"(?<!\w)m[aeu]+n+g[aeiy]* ?k+[yeio]+[aou]*\w*|(?<!\w)magic ?(?:q|cue|kyo)\w*|(?<!\w)म[ाैे]?[ंँन]?्?ग[ेीि]?ं? ?(?:क्?यू?ो?ों?|क्यु|की|को)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Wheel();
-    [GeneratedRegex(@"(?<!\w)(?:off|deactivate|disable|stop|close|end|band|bandh|hata\w*|normal|बंद|बन्द|ऑफ|ऑफ़|हटा\w*|नॉर्मल|रोक\w*)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Off();
-    [GeneratedRegex(@"(?<!\w)(?:on|activate\w*|enable|start|turn|switch|use|show|mode|chalu|chaalu|dikha\w*|khol\w*|laga\w*|ऑन|ओन|आन|चालू|एक्टिवेट|मोड|शुरू|दिखा\w*|लगा\w*|खोल\w*|जगा\w*)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex On();
-    [GeneratedRegex(@"(?<!\w)(?:what|who|why|how|when|which|tell me|explain|about|video|episode|search|remind|jab|agar|kya|kaise|kyon|क्या|कैसे|क्यों|कौन|जब|अगर|बताओ|वीडियो|सर्च)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Talk();
+    static string Trim(string s, int n = 60) => s.Length <= n ? s : s[..(n - 1)].TrimEnd() + "…";
+    static readonly Regex Nth = new(@"^(?:the |no\.? |number )?(?<n>first|1st|one|1|pehl[aie]|पहल[ाीे]|second|2nd|two|2|d(?:oo|u)sr[aie]|दूसर[ाीे]|third|3rd|three|3|teesr[aie]|तीसर[ाीे]|fourth|4th|four|4|chauth[aie]|चौथ[ाीे]|fifth|5th|five|5|last|aakhri|आखिरी)(?: (?:wal[aie]|वाल[ाीे]|video|vidio|result|link|one|वीडियो|विडियो|लिंक))*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static int Place(string s) { s = s.ToLowerInvariant(); bool A(params string[] p) => p.Any(x => s.StartsWith(x.Normalize())); return A("first", "1", "one", "peh", "पह") ? 0 : A("sec", "2", "two", "du", "doo", "दू") ? 1 : A("thi", "3", "thr", "tee", "ती") ? 2 : A("fo", "4", "cha", "चौ") ? 3 : A("fif", "5", "fiv") ? 4 : -1; }
 
-    /// <returns>True for on, false for off, null when the sentence isn't about the switch.</returns>
-    public static bool? Asked(string text)
+    /// <summary>The titles a page offers, without its menus: what "the first video" counts through.</summary>
+    static List<Target> Titles(Sight s) => [.. s.Things.Where(t => t.Kind == "link" && (t.Name.Length >= 15 || t.H > 60))];
+
+    /// <summary>Finds what the owner described in the window they are working in, scrolling down for it if needed, and presses it.</summary>
+    async Task<Reply?> Press(string label, string text, string g, CancellationToken c, double least = .68, int screens = 8, bool titles = false)
     {
-        var t = text.Normalize().Trim(); if (t.Length is 0 or > 120) return null;
-        // "क्यों" is how the recogniser often writes the end of Mangekyo, so that word is taken out before looking for a question.
-        var wheel = Wheel().IsMatch(t); var rest = Wheel().Replace(t, " "); var eye = Eye().IsMatch(rest);
-        if (!eye && !wheel || Talk().IsMatch(rest)) return null; var words = t.Split([' ', ',', '.', '!', '।'], StringSplitOptions.RemoveEmptyEntries).Length; if (words > 14) return null;
-        if (Off().IsMatch(rest)) return false;
-        if (On().IsMatch(Eye().Replace(rest, " "))) return true;
-        return eye && words <= 4 ? true : null; // just the name, the way he says it
-    }
-}
-
-/// <summary>Rules about things on the screen: what the owner meant, and which buttons are never pressed on a model's word alone.</summary>
-public static partial class Onscreen
-{
-    [GeneratedRegex(@"(?<!\w)(?:buy|purchase|pay|payment|checkout|order|donate|bid|book now|send|submit|post|publish|go live|tweet|reply|comment|share|upload|delete|remove|erase|trash|discard|clear|reset|format|empty|install|uninstall|download|run|allow|accept|agree|grant|authori[sz]e|approve|confirm|continue to pay|sign ?(?:in|out|up)|log ?(?:in|out)|transfer|withdraw|deposit|unsubscribe|deactivate|join|upgrade|subscribe now|save changes|apply|yes|ok|block|report|kharid\w*|bhej\w*|hata\w*|खरीद\w*|ख़रीद\w*|भुगतान|भेज\w*|हटा\w*|डिलीट|मिटा\w*|पोस्ट|प्रकाशित|शेयर|साझा|स्वीकार|अनुमति|पुष्टि|सबमिट|साइन|लॉग|अपलोड|डाउनलोड|इंस्टॉल|ऑर्डर)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Weighty();
-    // Any wording that orders something done. Which thing is pressed is judged separately.
-    [GeneratedRegex(@"(?<!\w)(?:click\w*|press|tap|hit|select|choose|pick|open|play|start|watch|go to|go back|visit|see|show|first|second|third|next|that one|yes|yeah|do it|close|shut|quit|exit|skip|pause|stop|mute|unmute|full ?screen|find|type|write|enter|expand|switch|turn|put|bring|remove|khol\w*|chala\w*|chalu|daba\w*|dikha\w*|laga\w*|chun\w*|haan|kar|karo|karna|kariye|kardo|band|dhoond\w*|dhund\w*|likh\w*|rok\w*|hata\w*|jao|क्लिक|दबा\w*|खोल\w*|चला\w*|चालू|प्ले|ओपन|ऑन|ऑफ|ऑफ़|बंद|बन्द|क्लोज़?|दिखा\w*|लगा\w*|चुन\w*|सेलेक्ट|सिलेक्ट|जा|जाओ|देख\w*|हाँ|हां|पहल\w*|दूसर\w*|तीसर\w*|कर|करो|करना|करिए|कीजिए|कर\w*|ढूँ?ढ\w*|ढूंढ\w*|लिख\w*|टाइप|रोक\w*|हटा\w*|फुल ?स्क्रीन|स्किप|पॉज़?|म्यूट)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Act();
-    [GeneratedRegex(@"(?<!\w)(?:close|quit|exit|shut|kill|end|off|band|bandh|hata\w*|kaat\w*|बंद|बन्द|ऑफ|ऑफ़|क्लोज़?|हटा\w*|क्रॉस|काट\w*)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Shut();
-    // What reaches other people, costs money or can't be taken back. These wait for a yes even when a model was told to do them.
-    [GeneratedRegex(@"(?<!\w)(?:buy|purchase|pay|payment|checkout|order|donate|bid|book now|send|submit|post|publish|go live|tweet|upload|delete|remove|erase|trash|format|empty|install|uninstall|transfer|withdraw|deposit|deactivate|authori[sz]e|grant|continue to pay|upgrade|kharid\w*|bhej\w*|खरीद\w*|ख़रीद\w*|भुगतान|भेज\w*|डिलीट|मिटा\w*|पोस्ट|प्रकाशित|सबमिट|अपलोड|इंस्टॉल|ऑर्डर)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Heavy();
-    static readonly HashSet<string> Filler = ["video", "videos", "wala", "wali", "wale", "the", "a", "an", "that", "this", "one", "link", "button", "tab", "clip", "on", "of", "for", "in", "to", "me", "my", "please", "named", "called", "titled", "about", "with", "which", "says", "is", "ka", "ki", "ke", "ko", "pe", "par", "mein", "woh", "wo", "jo", "ek", "वाला", "वाली", "वाले", "वीडियो", "विडियो", "को", "का", "की", "के", "पर", "पे", "में", "वो", "वह", "यह", "ये", "उस", "जो", "एक", "बटन", "लिंक"];
-
-    /// <summary>A short label that names something hard to take back. A long link is a title to read, so words inside it don't count.</summary>
-    public static bool Risky(string label, string kind) => Weighty().IsMatch(label) && !(kind is "link" or "text" && label.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 5);
-    /// <summary>What always waits for a yes when a model presses it: sending, paying, publishing, deleting, installing.</summary>
-    public static bool Grave(string label, string kind) => Risky(label, kind) && Heavy().IsMatch(label);
-    /// <summary>Whether the owner's own words ask for something to be closed.</summary>
-    public static bool Closing(string ownersWords) => Shut().IsMatch(ownersWords);
-    /// <summary>The owner ordered it, so it is done without asking: anything ordinary, and a weightier button when they said its name.</summary>
-    public static bool Ordered(string ownersWords, string label, string kind) => Wanted(ownersWords) && (!Risky(label, kind) || !Grave(label, kind) && Fits(label, ownersWords) >= .8);
-    /// <summary>Whether a minimised app may be brought up. It can hold private chats, so only the owner's own words do that, never something read on a page, and never while the screen is being recorded or shared.</summary>
-    public static bool MayRaise(string ownersWords, string app, Quiet mode, bool foreign) => !foreign && mode is not (Quiet.Recording or Quiet.Meeting or Quiet.Privacy) && !Never().IsMatch(ownersWords) && (Wanted(ownersWords) || Fits(app, ownersWords) >= .7);
-    /// <summary>Whether the owner's own words ask for something to be pressed, opened or played.</summary>
-    public static bool Wanted(string ownersWords) => Act().IsMatch(ownersWords) && !Never().IsMatch(ownersWords);
-    [GeneratedRegex(@"(?<!\w)(?:don'?t|do not|never|mat|मत)(?!\w)", RegexOptions.IgnoreCase)] private static partial Regex Never();
-
-    static string[] Words(string s) { var b = new StringBuilder(); foreach (var ch in s.Normalize().ToLowerInvariant()) b.Append(char.IsLetterOrDigit(ch) || char.GetUnicodeCategory(ch) is System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.SpacingCombiningMark ? ch : ' '); return b.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries); }
-
-    /// <summary>How well a description fits a title, from 0 to 1. The words may come in any order, and in the other script: "स्काईडाइव वाला वीडियो" fits "OPEN Skydive".</summary>
-    public static double Fits(string said, string label)
-    {
-        // A phone number is written with spaces and a country code, and is easily misheard by a digit or two.
-        string a = string.Concat(said.Where(char.IsAsciiDigit)), z = string.Concat(label.Where(char.IsAsciiDigit)); if (a.Length >= 8 && z.Length >= 8) { a = a[^Math.Min(10, a.Length)..]; z = z[^Math.Min(10, z.Length)..]; if (a == z) return .96; if (a.Length == z.Length && a.Zip(z).Count(p => p.First != p.Second) <= 2) return .8; }
-        var all = Words(said); var want = all.Where(w => !Filler.Contains(w)).ToArray(); if (want.Length == 0) want = all; var have = Words(label); if (want.Length == 0 || have.Length == 0) return 0;
-        double got = 0; var used = new HashSet<int>();
-        foreach (var w in want) { var (best, at) = (0.0, -1); for (int i = 0; i < have.Length; i++) if (!used.Contains(i) && Same(w, have[i]) is var s && s > best) (best, at) = (s, i); if (at >= 0) { used.Add(at); got += best; } }
-        return .92 * got / want.Length + .08 * Math.Min(1, used.Count / (double)have.Length);
+        var f = Desk.Working(); if (f == null) return new(L(g, "No window is open to press anything in.", "Koi window khuli nahi hai.", "कोई विंडो खुली नहीं है।"), null, g, Ok: false);
+        k.Core("open", L(g, "Looking at the screen", "Screen dekh raha hoon", "स्क्रीन देख रहा हूँ")); Target? t = null; List<Target> others = []; var app = Desk.Name(f);
+        if (Nth.Match(label) is { Success: true } m)
+        {
+            var l = Titles(await k.Hands.Look(f.Handle, c)); if (l.Count == 0) l = (await k.Hands.Look(f.Handle, c)).Things; var n = Place(m.Groups["n"].Value); if (n < 0) n = l.Count - 1; if (n >= 0 && n < l.Count) t = l[n];
+        }
+        else if (titles) { var s = await k.Hands.Look(f.Handle, c); (t, others) = HandsService.Choose(label, Titles(s), least); if (t == null && others.Count == 0 && screens > 0) (t, others, _) = await k.Hands.Hunt(label, f.Handle, screens, c); }
+        else (t, others, _) = await k.Hands.Hunt(label, f.Handle, screens, c);
+        if (t != null) return await Press(t, app, text, g, c);
+        if (others.Count > 1)
+        {
+            Offer(others.Take(5).Select(o => new Choice(o.Name, x => Press(o, app, text, g, x))));
+            return new(L(g, $"I can see {others.Count} that fit. Which one: the first, the second…?", $"{others.Count} milte-julte dikh rahe hain. Pehla, doosra… kaunsa?", $"{others.Count} मिलते-जुलते दिख रहे हैं। पहला, दूसरा… कौन सा?"), new("notice", [new Core.Mind.Agenda([.. others.Take(5).Select((o, n) => new AgendaItem($"{n + 1}. {Trim(o.Name)}", o.Kind, ""))], "Which one?")], null, 25), g, Ok: false);
+        }
+        return titles ? null : new(L(g, $"I looked through {app} and can't see “{label}”.", $"Maine {app} mein dekha, “{label}” nahi dikha.", $"मैंने {app} में देखा, “{label}” नहीं दिखा।"), null, g, Ok: false);
     }
 
-    /// <summary>How alike two single words are, in either script.</summary>
-    public static double Alike(string a, string b) => Same(a, b);
-    static double Same(string a, string b)
+    async Task<Reply> Press(Target t, string app, string text, string g, CancellationToken c)
     {
-        if (a == b) return 1; var cross = Hindi(a) != Hindi(b); int n = Math.Min(a.Length, b.Length);
-        if (!cross) return n >= 4 && (b.StartsWith(a) || a.StartsWith(b)) ? .92 : n >= 5 && (Near(a, b) || Stem(a, b) >= 5 && Stem(a, b) >= .64 * Math.Max(a.Length, b.Length)) ? .85 : 0;
-        string x = Bones(a), y = Bones(b); if (x.Length < 2 || y.Length < 2) return 0; return x == y ? .95 : Math.Min(x.Length, y.Length) >= 3 && (y.StartsWith(x) || x.StartsWith(y)) ? .85 : 0;
+        // Their own order is the approval, unless what was found is weighty and only roughly what they said.
+        var sure = !Onscreen.Risky(t.Name, t.Kind) || t.Score >= .9; k.Core("step", $"Pressing “{Trim(t.Name, 46)}”");
+        return await Act("input.act", new { app, press = t.Name }, $"Press “{Trim(t.Name)}” in {app}", text, x => k.Hands.Press(t, x), g, sure ? Origin.Owner : Origin.Model, c: c);
     }
-    static int Stem(string a, string b) { int i = 0; while (i < a.Length && i < b.Length && a[i] == b[i]) i++; return i; }
-    static bool Hindi(string s) => s.Any(c => c is >= 'ऀ' and <= 'ॿ');
-    static bool Near(string a, string b)
+
+    async Task<Reply> Look(string g, CancellationToken c)
     {
-        if (Math.Abs(a.Length - b.Length) > 1) return false; int i = 0; while (i < a.Length && i < b.Length && a[i] == b[i]) i++; int j = 0; while (j < a.Length - i && j < b.Length - i && a[^(j + 1)] == b[^(j + 1)]) j++; return Math.Max(a.Length, b.Length) - i - j <= 1;
+        var f = Desk.Working(); if (f == null) return new(L(g, "No window is open.", "Koi window khuli nahi hai.", "कोई विंडो खुली नहीं है।"), null, g, Ok: false); k.Core("open", "Looking at the screen"); var s = await k.Hands.Look(f.Handle, c, true); var app = Desk.Name(f);
+        var l = Titles(s); if (l.Count < 3) l = s.Things; if (l.Count == 0) return new(L(g, $"{app} is in front, but it doesn't show me any text or buttons.", $"{app} saamne hai, par usme kuch padh nahi pa raha.", $"{app} सामने है, पर उसमें कुछ पढ़ नहीं पा रहा।"), null, g, Ok: false);
+        Offer(l.Take(8).Select(t => new Choice(t.Name, x => Press(t, app, t.Name, g, x)))); var some = string.Join(", ", l.Take(3).Select(t => Trim(t.Name, 50)));
+        return new(L(g, $"You're in {app}. I can see {s.Things.Count} things, such as {some}. Tell me which one to press.", $"{app} khula hai. Mujhe {s.Things.Count} cheezein dikh rahi hain, jaise {some}. Kaunsa dabana hai?", $"{app} खुला है। मुझे {s.Things.Count} चीज़ें दिख रही हैं, जैसे {some}। कौन सा दबाना है?"),
+            new("notice", [new Core.Mind.Agenda([.. l.Take(8).Select((t, n) => new AgendaItem($"{n + 1}. {Trim(t.Name)}", t.Kind, ""))], Trim(s.Title.Length > 0 ? s.Title : app, 50))], null, 30), g);
     }
-    /// <summary>The consonants of a word, so the same name compares equal in Devanagari and in Latin letters.</summary>
-    public static string Bones(string w)
+
+    async Task<Reply> Scroll(Intent i, string text, string g, CancellationToken c)
     {
-        var s = w.ToLowerInvariant(); var b = new StringBuilder(); void Add(char c) { if (b.Length == 0 || b[^1] != c) b.Append(c); }
-        if (Hindi(s)) { foreach (var ch in s.Normalize(NormalizationForm.FormD)) if (Sounds.TryGetValue(ch, out var c)) Add(c); return b.ToString(); }
-        s = s.Replace("ph", "f").Replace("sh", "s").Replace("tch", "c").Replace("ch", "C").Replace("ck", "k").Replace("qu", "kv").Replace("x", "ks"); if (s.EndsWith("ge")) s = s[..^2] + "j";
-        for (int i = 0; i < s.Length; i++) { var ch = s[i]; if (ch is 'a' or 'e' or 'i' or 'o' or 'u' or 'y' || ch == 'h' && i > 0) continue; Add(ch switch { 'C' => 'c', 'c' => i + 1 < s.Length && s[i + 1] is 'e' or 'i' or 'y' ? 's' : 'k', 'q' => 'k', 'w' => 'v', 'z' => 'j', _ => ch }); }
-        return b.ToString();
+        var d = i["dir"]?.ToLowerInvariant() ?? "down"; var far = d is "top" or "bottom" || i["end"] != null; var down = d is "down" or "bottom" or "neeche" or "niche" or "नीचे"; var f = Desk.Working();
+        if (f == null) return new(L(g, "There's no window to scroll.", "Koi window nahi hai scroll karne ko.", "स्क्रॉल करने के लिए कोई विंडो नहीं है।"), null, g, Ok: false); var app = Desk.Name(f);
+        if (i["until"] is { } want)
+        {
+            var (t, o, _) = await k.Hands.Hunt(want, f.Handle, 15, c); t ??= o.FirstOrDefault(); if (t == null) return new(L(g, $"I scrolled as far as I could and didn't see “{want}”.", $"Poora scroll kiya, “{want}” nahi dikha.", $"पूरा स्क्रॉल किया, “{want}” नहीं दिखा।"), null, g, Ok: false);
+            await k.Hands.Show(t.Name, window: f.Handle, c: c); return new(L(g, $"There it is: {Trim(t.Name)}.", $"Yeh raha: {Trim(t.Name)}.", $"यह रहा: {Trim(t.Name)}।"), null, g);
+        }
+        if (i["keep"] != null) return Plain(await Act("view.scroll", new { app, keep = true }, $"Keep scrolling {app}", text, x => Keep(down, f.Handle, x), g, c: c));
+        return Plain(await Act("view.scroll", new { app, scroll = d }, $"Scroll {(down ? "down" : "up")} in {app}", text, x => far ? k.Hands.ScrollEnd(down, f.Handle, x) : k.Hands.Scroll(down, i["bit"] != null ? .3 : .75, f.Handle, x), g, c: c));
     }
-    static readonly Dictionary<char, char> Sounds = new()
+    /// <summary>Scrolls on by itself at a readable pace until told to stop, the page ends, or the owner takes the mouse.</summary>
+    async Task<Outcome> Keep(bool down, nint h, CancellationToken c)
     {
-        ['क'] = 'k', ['ख'] = 'k', ['ग'] = 'g', ['घ'] = 'g', ['ङ'] = 'n', ['च'] = 'c', ['छ'] = 'c', ['ज'] = 'j', ['झ'] = 'j', ['ञ'] = 'n', ['ट'] = 't', ['ठ'] = 't', ['ड'] = 'd', ['ढ'] = 'd', ['ण'] = 'n', ['त'] = 't', ['थ'] = 't', ['द'] = 'd', ['ध'] = 'd', ['न'] = 'n',
-        ['प'] = 'p', ['फ'] = 'f', ['ब'] = 'b', ['भ'] = 'b', ['म'] = 'm', ['र'] = 'r', ['ल'] = 'l', ['व'] = 'v', ['श'] = 's', ['ष'] = 's', ['स'] = 's', ['ह'] = 'h', ['ं'] = 'n', ['ँ'] = 'n',
-    };
+        for (int n = 0; n < 60; n++) { var o = await k.Hands.Scroll(down, .6, h, c); if (!o.Ok) return n > 0 ? new(true, "That's the end of the page.", true) : o; for (int i = 0; i < 12; i++) { await Task.Delay(250, c); if (Eyes.Idle < .3) return new(true, "You took over, so I stopped scrolling.", true); } }
+        return new(true, "I scrolled for a few minutes and stopped.", true);
+    }
+
+    // ------------------------------------------------------------------ the Mangekyo state
+
+    DateTimeOffset _eyed;
+    /// <summary>On while the owner wants it. Questions are then thought through deeply, so the eye shows something true.</summary>
+    public bool Mangekyo { get; private set; }
+    public static string Clip => Path.Combine(Paths.Data, "voice", "mangekyo.wav");
+    /// <summary>The owner chose ITACHI's original eye, so nothing here calls it a Sharingan.</summary>
+    bool Own => k.Settings.Get("eye") == "original";
+    /// <returns>True when the owner's own recording will be heard, so nothing else needs to be said.</returns>
+    public bool Eye(bool on)
+    {
+        var again = on == Mangekyo && k.Clock.Now - _eyed < TimeSpan.FromSeconds(6); _eyed = k.Clock.Now; Mangekyo = on; var clip = !Own && File.Exists(Clip);
+        if (!again) { k.Pipe.Broadcast("sharingan", new { on, clip = on && clip ? Clip : null, gain = k.Settings.Number("volume.voice", .9) }); k.Events.Publish("sharingan", new { on }, Origin.Owner, "owner"); } return on && clip && k.Pipe.Clients > 0 && !k.Settings.Flag("mute");
+    }
+    Reply Eye(Intent i, string g) { var on = i["on"] == "1"; var heard = Eye(on); return new(on ? heard ? "" : Own ? L(g, "Deep focus.", "Deep focus.", "डीप फ़ोकस।") : L(g, "Mangekyō Sharingan.", "Mangekyo Sharingan.", "मांगेक्यो शारिंगन।") : L(g, "Back to normal.", "Normal mode.", "सामान्य मोड।"), null, g, "sharingan"); }
 }

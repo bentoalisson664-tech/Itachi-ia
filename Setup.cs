@@ -1,116 +1,177 @@
+// The installer and the uninstaller. One file, compiled with the C# compiler that is part of Windows (C# 5, .NET Framework 4.8),
+// so it runs on any Windows 10 or 11 PC without anything else. The installer carries the program as a zip inside itself.
+// It needs no administrator rights: everything goes to the user's own account, and it removes only files it wrote itself.
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
-using System.Text.Json;
-using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Threading;
-using Itachi.Core;
-using static Itachi.Control.Kit;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
 
-namespace Itachi.Control;
+[assembly: AssemblyTitle("ITACHI Setup")]
+[assembly: AssemblyProduct("ITACHI")]
+[assembly: AssemblyVersion("0.9.0.0")]
+[assembly: AssemblyFileVersion("0.9.0.0")]
 
-/// <summary>The pages that make a new copy of ITACHI usable: the first steps, the AI it thinks with, and what can run on this PC.</summary>
-sealed partial class Window_
+static class Setup
 {
-    static void Web(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
-    static Button Link(string word, string url) => Do(word, () => { Web(url); return Task.CompletedTask; });
-    /// <summary>The written guide that came with this copy.</summary>
-    static void Guide(string name) { for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent) { var f = Path.Combine(d.FullName, "docs", name); if (File.Exists(f)) { Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { f }, UseShellExecute = false })?.Dispose(); return; } } Say?.Invoke("The guide isn't next to this copy. It is in the docs folder of the source code."); }
-    static StackPanel Side(params UIElement[] e) { var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; foreach (var x in e) { if (p.Children.Count > 0 && x is FrameworkElement f) f.Margin = new(20, 0, 0, 0); if (x is FrameworkElement m) m.VerticalAlignment = VerticalAlignment.Center; p.Children.Add(x); } return p; }
-    static string Gb(double n) => n >= 1e9 ? $"{n / 1e9:0.0} GB" : $"{n / 1e6:0} MB";
+    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ITACHI"; const string List = "installed.txt";
+    public static string Version { get { return Assembly.GetExecutingAssembly().GetName().Version.ToString(3); } }
+    public static string Home { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Itachi"); } }
+    static string Menu { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "ITACHI.lnk"); } }
+    static string Desk { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "ITACHI.lnk"); } }
+    static string Boot { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "ITACHI.lnk"); } }
 
-    // ------------------------------------------------------------------ first steps
+    [DllImport("ntdll.dll")] static extern int RtlGetVersion(ref OS v);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct OS { public int Size, Major, Minor, Build, Platform; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Pack; }
+    static int Build() { var v = new OS(); v.Size = Marshal.SizeOf(v); return RtlGetVersion(ref v) == 0 ? v.Build : 0; }
+    static Stream Payload() { return Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"); }
 
-    async Task Start()
+    // ITACHI-Setup.exe                        the normal window
+    // ITACHI-Setup.exe /S [/D=folder] [/N]    without a window; /N leaves shortcuts and Windows' list of apps alone
+    // Uninstall.exe [/S] [/ALL]               /ALL also deletes the memory, keys and downloaded models
+    [STAThread] static int Main(string[] a)
     {
-        var ai = await Call("ai"); var ready = ai.Bool("ready") == true; var voice = ai.Str("voice") == "gemini";
-        Put(Text("Welcome. Three short steps and I'm ready.", 19, Mist));
-        Put(Head("1.  Something to think with"));
-        if (ready) Put(Row("Ready", ai.Bool("on") == true ? $"I think with {ai.GetProperty("providers").EnumerateArray().First(p => p.Str("id") == ai.Str("chosen")).Str("name")}." : "I think on this PC.", Do("Change", () => Go("AI"))));
-        else Put(Row("The quickest way: a free Gemini key", "Sign in with a Google account, press Create API key, copy it and paste it here. The same key gives me my natural voice. On the free tier Google may use what you say and write to improve its products.", Link("Get a free key", "https://aistudio.google.com/apikey")),
-            Row("Paste the key", "Press Enter. It is encrypted for your Windows account and never leaves this PC except to reach Google.", Secret("gemini", async () => { Say?.Invoke("Checking the key."); await Use("gemini"); await Go("Start"); Say?.Invoke("The key works. Try me: press Ctrl+Alt+V and say hello."); })),
-            Row("Or another way", "ChatGPT, Claude, OpenRouter, Groq, or a server of your own.", Do("Choose another AI", () => Go("AI"))), Row("Or without the internet", "Needs a strong NVIDIA graphics card and a large download.", Do("Run it on this PC", () => Go("Offline"))));
-        if (ready && !voice) Put(Row("Natural voice", "Without a Gemini key I speak and listen with what is on this PC.", Do("Set up the voice", () => Go("Voice"))));
-        Put(Head("2.  About you")); You_(true);
-        Put(Head("3.  How to call me"), Keys("Ctrl+Alt+V", "Talk to me. Press it again to stop."), Keys("Ctrl+Alt+Space", "Type to me. If another program uses that key, it is Ctrl+Alt+I."), Keys("Ctrl+Alt+H", "Open or close the cockpit."), Keys("Ctrl+Alt+X", "Close everything and stop speaking."), Keys("Ctrl+Alt+Y  or  N", "Say yes or no when I ask for permission."), Keys("Ctrl+Alt+End", "Emergency stop, until you type “resume”."));
-        Put(Row("Call me by name", "The microphone then stays open on this PC, waiting for “Itachi” or “Jarvis”.", Switch("Call me by name", On("voice.wake"), Keep("voice.wake"))), Row("Start with Windows", null, Switch("Start with Windows", Startup.On, v => { Startup.Set(v == "true"); Say?.Invoke("Saved."); return Task.CompletedTask; })));
-        Put(Text("Everything here can be changed later. Type “settings” to me to come back.", 15, Mist).Gap(t: 24), Do("Done", () => { Close(); return Task.CompletedTask; }, size: 19).Gap(t: 10, b: 30));
-    }
-    static FrameworkElement Keys(string key, string what) => Row(key, null, Text(what, 15, Mist));
-
-    void You_(bool brief)
-    {
-        Put(Row("Call you", "How I address you.", Field("Call you", V("address", "sir"), Keep("address"), 160)), Row("What you do", "One sentence, such as “a photographer who runs a small shop”. I use it to give better answers. It goes to the AI you choose.", Field("What you do", V("about", ""), Keep("about"), 340)), Row("Your city", "For the weather.", Field("Your city", V("city", ""), Keep("city"), 200)));
-        if (brief) return;
-        Put(Row("A little humour", "At most once a day, and never about something serious.", Switch("A little humour", V("humour", "true") == "true", Keep("humour"))), Row("Favourite YouTube channel", "For “play the latest video from my favourite channel”.", Field("Favourite channel", V("youtube.favorite", ""), Keep("youtube.favorite"), 260)));
-        Put(Head("Where your files are"), Row("Folders I may search", "Separated by semicolons. Empty means Desktop, Documents, Downloads and your media folders.", Field("Folders I may search", V("files.folders", ""), Keep("files.folders"), 340)), Row("Recording folders", "Separated by semicolons. Empty means Videos.", Field("Recording folders", V("recordings.folders", ""), Keep("recordings.folders"), 340)));
-    }
-    Task You() { You_(false); return Task.CompletedTask; }
-
-    // ------------------------------------------------------------------ the AI
-
-    /// <summary>Checks the key, takes the suggested model if none was chosen, and switches this service on.</summary>
-    async Task Use(string id)
-    {
-        var r = await Call("ai.models", new { id }); if (V("cloud.model." + id, "").Length == 0) { var best = r.Str("suggested") ?? throw new InvalidOperationException("The key works, but no suitable model is offered. Type a model name yourself."); await Call("settings.set", new { key = "cloud.model." + id, value = best }); }
-        await Call("settings.set", new { key = "cloud.provider", value = id }); await Call("settings.set", new { key = "mind.cloud", value = "true" });
-    }
-
-    async Task Ai()
-    {
-        var ai = await Call("ai"); var on = ai.Bool("on") == true; var local = ai.Bool("local") == true; var chosen = ai.Str("chosen");
-        Put(Row("Thinking right now with", on && local ? "Both are set up. If the first can't answer, the other one does." : null, Text(ai.Bool("ready") != true ? "Nothing yet" : on && ai.GetProperty("providers").EnumerateArray().Any(p => p.Str("id") == chosen && p.Bool("ready") == true) && (!local || V("mind.prefer", "local") == "cloud") ? ai.GetProperty("providers").EnumerateArray().First(p => p.Str("id") == chosen).Str("name")! : local ? "This PC" : "Nothing yet", 16, ai.Bool("ready") == true ? Good : Amber)));
-        if (local) Put(Row("Ask first", null, Pick("Ask first", [("local", "This PC"), ("cloud", "Online AI")], V("mind.prefer", "local"), Keep("mind.prefer"))));
-        Put(Row("Use an online AI", "Your questions then go to the service below, under your own key.", Switch("Use an online AI", on, async v => { await Keep("mind.cloud")(v); await Go("AI"); })));
-        Put(Head("Service"));
-        foreach (var p in ai.GetProperty("providers").EnumerateArray())
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        var silent = a.Contains("/S"); var plain = a.Contains("/N"); var at = a.Where(x => x.StartsWith("/D=")).Select(x => x.Substring(3)).FirstOrDefault(); bool remove; using (var p = Payload()) remove = p == null;
+        try
         {
-            var id = p.Str("id")!; var name = p.Str("name")!; var mine = id == chosen; var key = p.Bool("key") == true; var open = _open == id || _open == null && mine;
-            Put(Row(name, p.Str("cost"), Side(Text(mine && on && p.Bool("ready") == true ? "In use" : key ? "Key saved" : "", 16, mine && on ? Good : Mist), Do(open ? "Close" : "Set up", async () => { _open = open ? "" : id; await Go("AI"); })), mine ? Ice : null)); if (!open) continue;
-            var inside = new StackPanel { Margin = new(28, 0, 0, 14) }; Put(inside); void In(params UIElement[] e) { foreach (var x in e) inside.Children.Add(x); }
-            if (id == "custom") In(Row("Address", "For Ollama: http://localhost:11434/v1   For LM Studio: http://localhost:1234/v1", Field("Address", V("cloud.url", ""), Keep("cloud.url"), 320)));
-            In(Row(id == "custom" ? "Key, if it needs one" : "Key", key ? "A key is saved. Paste a new one to replace it. Press Enter." : "Paste it and press Enter. It is encrypted for your Windows account and never shown again.", p.Str("keyPage") is { Length: > 0 } page ? Side(Secret(p.Str("id") == "gemini" ? "gemini" : "ai." + id, async () => { Say?.Invoke("Checking the key."); await Use(id); _open = id; await Go("AI"); Say?.Invoke("The key works, and this service is in use."); }), Link("Get a key", page)) : Secret("ai." + id, () => Go("AI"))));
-            var list = new StackPanel(); In(Row("Model", "Press “Show models” to pick from what your key offers.", Side(Field("Model", p.Str("model") ?? "", Keep("cloud.model." + id), 260), Do("Show models", async () => { Say?.Invoke("Asking for the list."); var r = await Call("ai.models", new { id }); Say?.Invoke("The key works."); Offer(list, r.GetProperty("models").EnumerateArray().Select(m => (m.ToString(), m.ToString())).ToArray(), p.Str("model"), async v => { await Keep("cloud.model." + id)(v); _open = id; await Go("AI"); Say?.Invoke("Saved."); }); }))), list);
-            var acts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(0, 12, 0, 0) }; if (!mine || !on) acts.Children.Add(Do("Use this one", async () => { Say?.Invoke("Checking."); await Use(id); _open = id; await Go("AI"); Say?.Invoke($"{name} is in use."); }).Gap(r: 26));
-            acts.Children.Add(Do("Test it", async () => { Say?.Invoke("Asking it one question."); var r = await Call("ai.try", new { id }); Say?.Invoke(r.Bool("tools") == true ? $"{r.Str("model")} answered in {r.Num("ms") / 1000:0.0} seconds and can use my tools." : $"{r.Str("model")} answers, but it didn't use a tool when asked. It can talk, but not do things. Choose another model."); }).Gap(r: 26));
-            if (key) acts.Children.Add(Do("Remove the key", async () => { await Call("secret.set", new { name = id == "gemini" ? "gemini" : "ai." + id, value = "" }); _open = id; await Go("AI"); Say?.Invoke("Removed."); }, Mist)); In(acts);
-        }
-        Put(Head("Privacy and limits"), Row("Let the online AI see private things", "Off: mail, memory and earlier chats are kept from it, so it can't help with those. On: they are sent to the service when a question needs them. A server on this PC may always see them.", Switch("Let the online AI see private things", On("cloud.private"), Keep("cloud.private"))), Row("Most requests in a day", "I stop asking the online AI after this many. One question can take several requests.", Field("Most requests in a day", V("cloud.day", "200"), Keep("cloud.day"), 80)));
-    }
-    string? _open;
-
-    // ------------------------------------------------------------------ what runs on this PC
-
-    async Task Offline()
-    {
-        var r = await Call("parts"); var gpu = r.TryGetProperty("gpu", out var g) && g.ValueKind == JsonValueKind.Object ? g : default; var gb = gpu.Num("gb") ?? 0;
-        Put(Text("These pieces let me work without the internet, and keep everything on this PC. Each is optional. They come from their publishers, and I check every file before using it.", 15, Mist));
-        Put(Row("Graphics card", gb == 0 ? "No NVIDIA card was found, so only the offline voice will work here. Use an online AI instead." : null, Text(gb == 0 ? "None" : $"{gpu.Str("name")}, {gb:0} GB", 16, Mist)), Row("Folder", $"{r.Str("folder")}\n{Gb(r.Num("free") ?? 0)} free on that drive. Files that are already downloaded aren't moved.", Do("Change", async () => { var d = new Microsoft.Win32.OpenFolderDialog { Title = "Where should the large files go?" }; if (d.ShowDialog(this) != true) return; await Call("parts.folder", new { folder = d.FolderName }); await Go("Offline"); }))); if (r.Bool("runtime") == false) Put(Row("Microsoft Visual C++ runtime", "The offline AI and offline hearing need this free part of Windows, and it isn't on this PC. The voice works without it.", Do("Get it from Microsoft", () => { Web("https://aka.ms/vs/17/release/vc_redist.x64.exe"); return Task.CompletedTask; }))); Put(Head("Pieces"));
-        var rows = new Dictionary<string, (StackPanel Right, TextBlock Note)>();
-        foreach (var p in r.GetProperty("parts").EnumerateArray()) { var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; var note = Text("", 14.5, Mist); Put(Row(p.Str("name")!, $"{p.Str("what")} {p.Str("needs")}".Trim(), right), note); rows[p.Str("id")!] = (right, note); }
-        void Fill(JsonElement now)
-        {
-            var busy = now.Bool("busy") == true;
-            foreach (var p in now.GetProperty("parts").EnumerateArray())
+            if (remove)
             {
-                var id = p.Str("id")!; var (right, note) = rows[id]; var have = p.Bool("installed") == true; var mine = p.Bool("busy") == true; var state = $"{have}{mine}{busy}"; var total = p.Num("total") ?? 0;
-                note.Text = mine ? $"{p.Str("doing")}, {Gb(p.Num("got") ?? 0)} of {Gb(total)}" : p.Str("failed") ?? ""; note.Foreground = mine ? Signal : Amber; note.Visibility = note.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed; if ((string?)right.Tag == state) continue; right.Tag = state; right.Children.Clear();
-                if (mine) right.Children.Add(Do("Stop", async () => await Call("parts.stop"), Mist));
-                else if (have) { right.Children.Add(Text("Installed", 16, Good)); if (!busy) right.Children.Add(Do("Remove", async () => { if (_sure != id) { _sure = id; Say?.Invoke("Press Remove again to delete its files from this PC."); return; } _sure = null; Fill(await Call("parts.remove", new { id })); Say?.Invoke("Removed."); }, Mist).Gap(20)); }
-                else if (!busy) right.Children.Add(Do($"Download {Gb(p.Num("left") ?? 0)}", async () => { var need = p.Num("gpuGb") ?? 0; if (gb + .6 < need && _sure != id) { _sure = id; Say?.Invoke($"This wants a card with {need:0} GB, and {(gb == 0 ? "none was found" : $"yours has {gb:0}")}. It probably won't work. Press again to download anyway."); return; } _sure = null; await Call("parts.get", new { id }); Fill(await Call("parts")); }));
+                var here = a.Where(x => x.StartsWith("/FROM=")).Select(x => x.Substring(6)).FirstOrDefault();
+                // A program can't delete itself while it runs, so a copy in the temporary folder does the work.
+                if (here == null)
+                {
+                    here = Path.GetDirectoryName(Application.ExecutablePath); if (!File.Exists(Path.Combine(here, List))) throw new InvalidOperationException("This isn't an installed copy of ITACHI.");
+                    var copy = Path.Combine(Path.GetTempPath(), "ITACHI-Uninstall-" + Guid.NewGuid().ToString("n").Substring(0, 8) + ".exe"); File.Copy(Application.ExecutablePath, copy);
+                    Process.Start(new ProcessStartInfo(copy, "\"/FROM=" + here + "\" " + string.Join(" ", a)) { UseShellExecute = false, WorkingDirectory = Path.GetTempPath() }); return 0; // and this one ends at once, or its own file could not go
+                }
+                if (silent) { Remove(here, a.Contains("/ALL"), plain); return 0; } Application.Run(new Window(true, here)); return 0;
+            }
+            if (!Environment.Is64BitOperatingSystem || Build() < 19041) throw new InvalidOperationException("ITACHI needs 64-bit Windows 11, or Windows 10 version 2004 or newer.");
+            if (silent) { Install(at ?? Default(), !plain, !plain, false, delegate { }); return 0; } Application.Run(new Window(false, at ?? Default())); return 0;
+        }
+        catch (Exception e) { if (silent) { Console.Error.WriteLine(e.Message); File.WriteAllText(Path.Combine(Path.GetTempPath(), "ITACHI-setup-error.txt"), e.ToString()); } else MessageBox.Show(e.Message, "ITACHI", MessageBoxButtons.OK, MessageBoxIcon.Warning); return 1; }
+    }
+
+    public static string Default()
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(Key)) { var was = k == null ? null : k.GetValue("InstallLocation") as string; if (!string.IsNullOrEmpty(was) && File.Exists(Path.Combine(was, List))) return was; }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "ITACHI");
+    }
+    /// <summary>Never mixes itself into a folder that already holds someone else's files.</summary>
+    public static string Proper(string dir)
+    {
+        dir = Path.GetFullPath(dir.Trim()); if (File.Exists(Path.Combine(dir, List)) || !Directory.Exists(dir) || !Directory.EnumerateFileSystemEntries(dir).Any()) return dir;
+        var own = Path.Combine(dir, "ITACHI"); if (File.Exists(Path.Combine(own, List)) || !Directory.Exists(own) || !Directory.EnumerateFileSystemEntries(own).Any()) return own; throw new InvalidOperationException("That folder already has other files in it. Choose an empty one.");
+    }
+
+    /// <summary>Asks a running copy to close, and only then ends what is left of it. Only programs from this very folder are touched.</summary>
+    static void Quit(string dir)
+    {
+        var cli = Path.Combine(dir, "app", "itachi-cli.exe"); Func<List<Process>> mine = () => Process.GetProcesses().Where(p => { try { return p.MainModule.FileName.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) && p.Id != Process.GetCurrentProcess().Id; } catch { return false; } }).ToList();
+        if (mine().Count == 0) return; if (File.Exists(cli)) try { using (var q = Process.Start(new ProcessStartInfo(cli, "quit") { UseShellExecute = false, CreateNoWindow = true })) q.WaitForExit(6000); } catch (System.ComponentModel.Win32Exception) { }
+        for (int i = 0; i < 25 && mine().Count > 0; i++) Thread.Sleep(200); foreach (var p in mine()) try { p.Kill(); p.WaitForExit(4000); } catch (Exception e) { if (!(e is InvalidOperationException || e is System.ComponentModel.Win32Exception)) throw; }
+    }
+
+    public static void Install(string dir, bool menu, bool desktop, bool startup, Action<int> step)
+    {
+        dir = Proper(dir); var need = 0L; using (var s = Payload()) using (var z = new ZipArchive(s)) need = z.Entries.Sum(e => e.Length);
+        var drive = new DriveInfo(Path.GetPathRoot(dir)); if (drive.AvailableFreeSpace < need + 200000000) throw new InvalidOperationException("There isn't enough room on " + drive.Name + " ITACHI needs about " + (need / 1000000 + 200) + " MB.");
+        var list = Path.Combine(dir, List); var before = File.Exists(list) ? File.ReadAllLines(list) : new string[0]; if (before.Length > 0) Quit(dir); Directory.CreateDirectory(dir); var root = dir.TrimEnd('\\') + "\\"; var now = new List<string>(); var done = 0L;
+        // Written before the files, so that even an interrupted installation can be removed completely.
+        using (var s = Payload()) using (var z = new ZipArchive(s))
+        {
+            foreach (var e in z.Entries) if (e.Name.Length > 0) now.Add(e.FullName.Replace('/', '\\')); File.WriteAllLines(list, before.Union(now).ToArray());
+            foreach (var e in z.Entries)
+            {
+                if (e.Name.Length == 0) continue; var to = Path.GetFullPath(Path.Combine(dir, e.FullName.Replace('/', '\\'))); if (!to.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The installer is damaged. Download it again.");
+                Directory.CreateDirectory(Path.GetDirectoryName(to)); e.ExtractToFile(to, true); done += e.Length; step((int)(done * 100 / need));
             }
         }
-        Fill(r); var turn = _turn; var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) }; t.Tick += async (_, _) => { if (turn != _turn || !IsLoaded) { t.Stop(); return; } try { Fill(await Call("parts")); } catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException) { t.Stop(); } }; t.Start();
-        Put(Head("How it uses this PC"), Row("Use the offline AI", "Off leaves its files in place.", Switch("Use the offline AI", V("mind.local", "true") == "true", Keep("mind.local"))), Row("Size to use", "If more than one is installed.", Pick("Size to use", [("small", "Small"), ("medium", "Medium"), ("large", "Large")], V("mind.size", "large"), Keep("mind.size"))), Row("A model file of your own", "The full path of a .gguf file. Empty uses the choice above.", Field("A model file of your own", V("mind.path", ""), Keep("mind.path"), 340)));
-        Put(Row("Use of this PC", "Eco returns the graphics card quickly. Performance keeps the model loaded. Games and recordings always get the graphics card back.", Pick("Use of this PC", [("eco", "Eco"), ("balanced", "Balanced"), ("performance", "Performance")], V("profile", "balanced"), Keep("profile"))), Row("Free the graphics card after", "Minutes without use. Empty follows the choice above.", Field("Free the graphics card after", V("mind.release", ""), Keep("mind.release"), 60)), Row("Pause the offline AI while rendering", null, Switch("Pause the offline AI while rendering", On("yield.render"), Keep("yield.render"))));
+        foreach (var old in before.Except(now, StringComparer.OrdinalIgnoreCase)) Delete(root, old); File.WriteAllLines(list, now.ToArray()); var exe = Path.Combine(dir, "app", "ItachiSpatial.exe");
+        if (!menu) return; Link(Menu, exe, ""); if (desktop) Link(Desk, exe, ""); if (startup) Link(Boot, exe, "--quiet-start --rest");
+        using (var k = Registry.CurrentUser.CreateSubKey(Key))
+        {
+            var un = Path.Combine(dir, "Uninstall.exe"); k.SetValue("DisplayName", "ITACHI"); k.SetValue("DisplayVersion", Version); k.SetValue("DisplayIcon", exe); k.SetValue("InstallLocation", dir); k.SetValue("UninstallString", "\"" + un + "\""); k.SetValue("QuietUninstallString", "\"" + un + "\" /S"); k.SetValue("EstimatedSize", (int)(need / 1024), RegistryValueKind.DWord); k.SetValue("NoModify", 1, RegistryValueKind.DWord); k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
     }
-    string? _sure;
 
-    Task About()
+    static void Link(string at, string exe, string args)
     {
-        Put(Row("ITACHI", "A personal assistant for Windows. Free and open source under the MIT licence.", Text(typeof(Window_).Assembly.GetName().Version!.ToString(3), 16, Mist)), Row("Your data", "Memory, tasks, keys and logs. It stays on this PC.", Do("Open the folder", () => { Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { Paths.Data }, UseShellExecute = false })?.Dispose(); return Task.CompletedTask; })), Row("Connecting accounts", "Google, GitHub, your phone.", Do("Open the guide", () => { Guide("INTEGRATIONS.md"); return Task.CompletedTask; })), Row("Security", "What I may do, and what leaves this PC.", Do("Open the guide", () => { Guide("SECURITY.md"); return Task.CompletedTask; })), Row("Licences", "The other people's work I'm built on.", Do("Open the list", () => { Guide("THIRD_PARTY_LICENSES.md"); return Task.CompletedTask; })));
-        Put(Text("This is a fan-named project. It is not connected with, or approved by, the makers of any anime, film or game.", 15, Mist).Gap(t: 24)); return Task.CompletedTask;
+        var t = Type.GetTypeFromProgID("WScript.Shell"); var shell = Activator.CreateInstance(t); var l = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { at }); Action<string, string> set = (n, v) => l.GetType().InvokeMember(n, BindingFlags.SetProperty, null, l, new object[] { v });
+        set("TargetPath", exe); set("Arguments", args); set("WorkingDirectory", Path.GetDirectoryName(exe)); set("Description", "ITACHI"); l.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, l, null);
+    }
+    /// <summary>A shortcut is ours only if it leads into this folder.</summary>
+    static void Unlink(string at, string dir)
+    {
+        if (!File.Exists(at)) return; var t = Type.GetTypeFromProgID("WScript.Shell"); var shell = Activator.CreateInstance(t); var l = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { at }); var to = l.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, l, null) as string ?? "";
+        if (to.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) File.Delete(at);
+    }
+
+    static void Delete(string root, string f)
+    {
+        var p = Path.GetFullPath(Path.Combine(root, f)); if (!p.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return; for (int i = 0; File.Exists(p); i++) try { File.SetAttributes(p, FileAttributes.Normal); File.Delete(p); } catch (Exception e) { if (i > 15 || !(e is IOException || e is UnauthorizedAccessException)) throw; Thread.Sleep(200); }
+        for (var d = Path.GetDirectoryName(p); d.Length >= root.Length && Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any(); d = Path.GetDirectoryName(d)) Directory.Delete(d);
+    }
+
+    public static void Remove(string dir, bool all, bool plain)
+    {
+        var list = Path.Combine(dir, List); if (!File.Exists(list)) throw new InvalidOperationException("This isn't an installed copy of ITACHI."); var root = Path.GetFullPath(dir).TrimEnd('\\') + "\\"; Quit(dir);
+        foreach (var f in File.ReadAllLines(list).Where(x => x.Length > 0)) Delete(root, f); foreach (var log in new[] { "app\\spatial.log", "app\\shell.log" }) Delete(root, log); Delete(root, List); if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+        if (!plain) { Unlink(Menu, dir); Unlink(Desk, dir); Unlink(Boot, dir); Registry.CurrentUser.DeleteSubKeyTree(Key, false); }
+        if (all && !plain) foreach (var d in new[] { "data", "models" }) { var p = Path.Combine(Home, d); if (Directory.Exists(p)) Directory.Delete(p, true); }
+    }
+}
+
+sealed class Window : Form
+{
+    static readonly Color Ground = Color.FromArgb(10, 13, 18), Ice = Color.FromArgb(241, 246, 249), Mist = Color.FromArgb(169, 176, 181), Blue = Color.FromArgb(90, 190, 255);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int n);
+    readonly Label _say; readonly Button _go; readonly TextBox _dir; readonly CheckBox _a, _b, _c; readonly Panel _bar, _fill; readonly bool _remove; bool _busy, _done; string _at;
+
+    public Window(bool remove, string dir)
+    {
+        _remove = remove; _at = dir; Text = remove ? "Remove ITACHI" : "ITACHI Setup"; AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(600, remove ? 300 : 430); BackColor = Ground; ForeColor = Ice; Font = new Font("Segoe UI", 10.5f); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Say("ITACHI", 40, 26, 24, Ice); Say(remove ? "Remove it from this PC?" : "Version " + Setup.Version + ". A personal assistant for Windows.", 42, 78, 10.5f, Mist);
+        if (!remove)
+        {
+            Say("Install in", 42, 124, 10.5f, Mist); _dir = new TextBox { Text = dir, Left = 44, Top = 152, Width = 410, BackColor = Color.FromArgb(22, 28, 36), ForeColor = Ice, BorderStyle = BorderStyle.FixedSingle, AccessibleName = "Install in" }; Controls.Add(_dir);
+            var other = Press("Change", 466, 148, 92, false); other.Click += delegate { using (var d = new FolderBrowserDialog { Description = "Where should ITACHI be installed?" }) if (d.ShowDialog(this) == DialogResult.OK) try { _dir.Text = Setup.Proper(d.SelectedPath); } catch (Exception e) { _say.Text = e.Message; } };
+            _a = Tick("Shortcut on the desktop", 198, true); _b = Tick("Start with Windows", 230, false); _c = Tick("Open ITACHI when this is done", 262, true);
+        }
+        else { _a = Tick("Also delete my memory, saved keys and downloaded models", 124, false); }
+        _bar = new Panel { Left = 44, Top = ClientSize.Height - 122, Width = 512, Height = 4, BackColor = Color.FromArgb(30, 38, 48), Visible = false }; _fill = new Panel { Left = 0, Top = 0, Width = 0, Height = 4, BackColor = Blue }; _bar.Controls.Add(_fill); Controls.Add(_bar);
+        _say = Say(remove ? "Files you made yourself are never touched." : "No administrator rights needed. Nothing is sent anywhere.", 42, ClientSize.Height - 104, 10, Mist); _say.AutoSize = false; _say.Size = new Size(516, 44); _go = Press(remove ? "Remove" : "Install", 418, ClientSize.Height - 54, 140, true); _go.Click += async delegate { await Go(); }; AcceptButton = _go;
+        HandleCreated += delegate { int on = 1, ground = 0x120D0A; DwmSetWindowAttribute(Handle, 20, ref on, 4); DwmSetWindowAttribute(Handle, 35, ref ground, 4); }; FormClosing += (s, e) => { if (_busy) e.Cancel = true; };
+    }
+    Label Say(string t, int x, int y, float size, Color c) { var l = new Label { Text = t, Left = x, Top = y, AutoSize = true, ForeColor = c, Font = new Font("Segoe UI", size) }; Controls.Add(l); return l; }
+    CheckBox Tick(string t, int y, bool on) { var c = new CheckBox { Text = t, Left = 44, Top = y, AutoSize = true, Checked = on, ForeColor = Ice }; Controls.Add(c); return c; }
+    Button Press(string t, int x, int y, int w, bool main) { var b = new Button { Text = t, Left = x, Top = y, Width = w, Height = 34, FlatStyle = FlatStyle.Flat, ForeColor = main ? Ground : Ice, BackColor = main ? Blue : Ground }; b.FlatAppearance.BorderColor = main ? Blue : Color.FromArgb(60, 72, 86); Controls.Add(b); return b; }
+
+    async Task Go()
+    {
+        if (_done) { Close(); return; } _busy = true; foreach (Control c in Controls) if (c is Button || c is CheckBox || c is TextBox) c.Enabled = false; _bar.Visible = !_remove; _say.ForeColor = Mist; _say.Text = _remove ? "Removing." : "Installing."; Exception bad = null;
+        try
+        {
+            if (_remove) { var all = _a.Checked; await Task.Run(() => Setup.Remove(_at, all, false)); _say.Text = all ? "ITACHI and its data are gone." : "ITACHI is removed. Your data is still in " + Setup.Home; }
+            else
+            {
+                _at = Setup.Proper(_dir.Text); _dir.Text = _at; bool desk = _a.Checked, boot = _b.Checked; var last = -1; Action<int> step = n => { if (n == last) return; last = n; BeginInvoke((Action)(() => _fill.Width = _bar.Width * n / 100)); };
+                await Task.Run(() => Setup.Install(_at, true, desk, boot, step)); _say.Text = "ITACHI is installed. Find it in the Start menu."; if (_c.Checked) Process.Start(new ProcessStartInfo(Path.Combine(_at, "app", "ItachiSpatial.exe")) { UseShellExecute = false, WorkingDirectory = Path.Combine(_at, "app") });
+            }
+            _done = true; _go.Text = "Close";
+        }
+        catch (Exception e) { bad = e; }
+        if (bad != null) { _say.ForeColor = Color.FromArgb(245, 184, 92); _say.Text = bad.Message; foreach (Control c in Controls) c.Enabled = true; }
+        _busy = false; _go.Enabled = true;
     }
 }
